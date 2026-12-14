@@ -12,15 +12,17 @@ pk = os.getenv("PRIVATE_KEY")
 acct = w3.eth.account.from_key(pk if pk.startswith("0x") else "0x" + pk)
 wallet = acct.address
 HISTORY_FILE = "history_addresses.txt"
+TARGET_ADDR_COUNT = int(os.getenv("TARGET_ADDR_COUNT", "200")) # 每次空投目标地址数
+BATCH_SIZE = 150         # 每批次上链地址数
 
 # 2. 压缩版 ABI
-ERC20_ABI = [{"constant":True,"inputs":[],"name":"decimals","outputs":[{"name":"","type":"uint8"}],"type":"function"}, {"constant":False,"inputs":[{"name":"s","type":"address"},{"name":"v","type":"uint256"}],"name":"approve","outputs":[{"name":"","type":"bool"}],"type":"function"}, {"constant":True,"inputs":[{"name":"o","type":"address"},{"name":"s","type":"address"}],"name":"allowance","outputs":[{"name":"","type":"uint256"}],"type":"function"}]
+ERC20_ABI = [{"constant":True,"inputs":[],"name":"decimals","outputs":[{"name":"","type":"uint8"}],"type":"function"},{"constant": True, "inputs": [{"name": "_owner", "type": "address"}], "name": "balanceOf", "outputs": [{"name": "balance", "type": "uint256"}], "type": "function"},{"constant":False,"inputs":[{"name":"s","type":"address"},{"name":"v","type":"uint256"}],"name":"approve","outputs":[{"name":"","type":"bool"}],"type":"function"}, {"constant":True,"inputs":[{"name":"o","type":"address"},{"name":"s","type":"address"}],"name":"allowance","outputs":[{"name":"","type":"uint256"}],"type":"function"}]
 AIRDROP_ABI = [{"inputs":[{"internalType":"address","name":"token","type":"address"},{"internalType":"address[]","name":"recipients","type":"address[]"},{"internalType":"uint256[]","name":"values","type":"uint256[]"}],"name":"disperseToken","outputs":[],"stateMutability":"nonpayable","type":"function"}]
 
 def send_tx(txn_build):
     txn_build.update({'nonce': w3.eth.get_transaction_count(wallet)})
     signed = w3.eth.account.sign_transaction(txn_build, private_key=acct.key)
-    tx_hash = w3.eth.send_raw_transaction(signed.rawTransaction)
+    tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
     w3.eth.wait_for_transaction_receipt(tx_hash)
     return tx_hash.hex()
 
@@ -59,18 +61,18 @@ def main():
                             addrs_set.add(addr)
         except Exception:
             pass
-            
-        if len(addrs_set) >= 50:
+
+        if len(addrs_set) >= TARGET_ADDR_COUNT:
             print(f"\n[+] 目标达成，已在区块 {block_num} 抓满全新的活跃地址！")
             break
 
-    print("") 
-    addrs = list(addrs_set)
-    if not addrs: 
+    print("")
+    addrs = list(addrs_set)[:TARGET_ADDR_COUNT]
+    if not addrs:
         return print("[-] 未抓取到全新地址（或全部为已空投过的老地址），请稍后再试。")
 
     # 5. 计算所需金额与授权
-    values = [int(round(random.uniform(0.5, 1.0), 4) * (10**decimals)) for _ in addrs]
+    values = [int(round(random.uniform(0.001, .0005), 4) * (10**decimals)) for _ in addrs]
     total_needed_wei = sum(values)
     total_token_human =  total_needed_wei/ (10**decimals)
 
@@ -88,25 +90,25 @@ def main():
     # 6. 分批次执行打币并收集 Hash
     print("[4] 开始批量空投...")
     tx_hashes = []
-    
-    for i in range(0, len(addrs), 150):
-        b_addrs, b_vals = addrs[i:i+150], values[i:i+150]
+
+    for i in range(0, len(addrs), BATCH_SIZE):
+        b_addrs, b_vals = addrs[i:i+BATCH_SIZE], values[i:i+BATCH_SIZE]
         tx_hash = send_tx(airdrop.functions.disperseToken(token.address, b_addrs, b_vals).build_transaction({'from': wallet}))
-        print(f" -> 第 {i//150 + 1} 批次成功! TxHash: {tx_hash}")
+        print(f" -> 第 {i//BATCH_SIZE + 1} 批次成功! TxHash: {tx_hash}")
         tx_hashes.append(tx_hash)
         time.sleep(1)
 
     # 7. 写入精简日志，并保存新的历史地址
     log_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     log_line = f"[{log_time}] 空投全新地址数: {len(addrs)}, 消耗Token: {total_token_human:.4f}, TxHashes: {', '.join(tx_hashes)}\n"
-    
+
     with open("airdrop_record.log", "a", encoding="utf-8") as f:
         f.write(log_line)
-        
+
     with open(HISTORY_FILE, "a", encoding="utf-8") as f:
         for a in addrs:
             f.write(a + "\n")
-            
+
     print("[5] 全部完成！日志已追加，新地址已存入 history_addresses.txt 避免重复。")
 
 if __name__ == "__main__":
